@@ -1,0 +1,84 @@
+@import "tailwindcss";
+
+@custom-variant dark (&:where(.dark, .dark *));
+
+@layer base {
+  :root {
+    color-scheme: light;
+    --vv-bg: #faf7f2;
+    --vv-surface: #ffffff;
+    --vv-surface-muted: #f2ece2;
+    --vv-border: #e6dfd3;
+    --vv-text: #1c1917;
+    --vv-text-muted: #645c53;
+    --vv-accent: #0f766e;
+    --vv-accent-hover: #0d9488;
+    --vv-warm: #b45309;
+    --vv-warm-soft: rgba(217, 119, 6, 0.12);
+  }
+
+  .dark {
+    color-scheme: dark;
+    --vv-bg: #11100e;
+    --vv-surface: #181613;
+    --vv-surface-muted: #221f1b;
+    --vv-border: #2c2822;
+    --vv-text: #f5f1ea;
+    --vv-text-muted: #a39b8f;
+    --vv-accent: #14b8a6;
+    --vv-accent-hover: #2dd4bf;
+    --vv-warm: #f59e0b;
+    --vv-warm-soft: rgba(245, 158, 11, 0.14);
+  }
+
+  html,
+  body {
+    background-color: var(--vv-bg);
+    color: var(--vv-text);
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+  }
+
+  button:not(:disabled),
+  [role="button"]:not([aria-disabled="true"]) {
+    cursor: pointer;
+  }
+}
+
+.font-editorial {
+  font-family: "Iowan Old Style", "Palatino Linotype", "Book Antiqua", Georgia,
+    Cambria, "Times New Roman", Times, serif;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+@keyframes vv-eq-bar {
+  0%,
+  100% {
+    transform: scaleY(0.32);
+  }
+  50% {
+    transform: scaleY(1);
+  }
+}
+
+.vv-eq-bar-1 {
+  animation: vv-eq-bar 0.75s ease-in-out infinite;
+}
+.vv-eq-bar-2 {
+  animation: vv-eq-bar 0.58s ease-in-out 0.15s infinite;
+}
+.vv-eq-bar-3 {
+  animation: vv-eq-bar 0.82s ease-in-out 0.3s infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .vv-eq-bar-1,
+  .vv-eq-bar-2,
+  .vv-eq-bar-3 {
+    animation: none;
+    transform: scaleY(0.75);
+  }
+}
