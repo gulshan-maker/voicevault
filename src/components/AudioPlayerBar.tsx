@@ -282,6 +282,7 @@ export function AudioPlayerBar(props: AudioPlayerBarProps) {
   return (
     <div
       className="fixed bottom-0 inset-x-0 z-30 border-t border-[var(--vv-border)] bg-[var(--vv-surface)]/95 backdrop-blur-md shadow-2xl"
+      style={{ paddingBottom: "env(safe-area-inset-bottom, 0px)" }}
       role="region"
       aria-label="Persistent audio player"
     >

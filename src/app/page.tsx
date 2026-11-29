@@ -13,6 +13,7 @@ import {
   deleteVoiceNotesFromDb,
   getAudioRecordFromDb,
   loadArchiveStateFromDb,
+  requestPersistentStorage,
   saveDerivedMp3ToDb,
   saveImportedArchiveToDb,
   saveVoiceNoteToDb,
@@ -24,8 +25,10 @@ import {
   savePreferences,
 } from "@/lib/storage/preferences";
 import { buildVoiceNoteDownloadFilename } from "@/lib/audio/filename";
+import { convertAudioToMp3OnDevice } from "@/lib/audio/clientTranscode";
 import {
   convertAudioViaServer,
+  shareAudioFile,
   triggerBlobDownload,
 } from "@/lib/audio/converter";
 import {
@@ -180,6 +183,7 @@ export default function HomePage() {
 
   const handleUpdatePreferences = useCallback(
     (next: VoiceVaultPreferences) => {
+      prefsRef.current = next;
       setPreferences(next);
       savePreferences(next);
     },
@@ -211,6 +215,9 @@ export default function HomePage() {
         result.blobsByNoteId,
         options.replaceExisting
       );
+
+      // Ask the device OS/browser to protect offline archive storage from eviction
+      void requestPersistentStorage().catch(() => {});
 
       // Immediately seed cache & decode waveforms for first batch so playback is instantaneous
       for (const note of result.voiceNotes.slice(0, 48)) {
@@ -272,77 +279,118 @@ export default function HomePage() {
     triggerBlobDownload(record.originalBytes, record.mimeType, filename);
   }, []);
 
-  const runDownloadMp3 = useCallback(async (note: VoiceNote) => {
-    const record = await getAudioRecordFromDb(note.id);
-    if (!record) {
-      setBannerMessage({
-        type: "error",
-        text: "Recording data could not be found in local storage.",
-      });
-      return;
-    }
-
-    const mp3Filename = buildVoiceNoteDownloadFilename(note, "mp3");
-
-    if (note.detectedFormat === "mp3") {
-      triggerBlobDownload(record.originalBytes, "audio/mpeg", mp3Filename);
-      return;
-    }
-
-    if (record.derivedMp3Bytes) {
-      triggerBlobDownload(record.derivedMp3Bytes, "audio/mpeg", mp3Filename);
-      return;
-    }
-
-    setConvertingIds((prev) => new Set(prev).add(note.id));
-    try {
-      const converted = await convertAudioViaServer(
-        record.originalBytes,
-        note.originalFilename,
-        record.mimeType,
-        "mp3",
-        mp3Filename
-      );
-      await saveDerivedMp3ToDb(note.id, converted.outputBytes);
-      triggerBlobDownload(converted.outputBytes, "audio/mpeg", mp3Filename);
-    } catch (err) {
-      setBannerMessage({
-        type: "error",
-        text:
-          err instanceof Error
-            ? err.message
-            : "Could not convert recording to MP3.",
-      });
-    } finally {
-      setConvertingIds((prev) => {
-        const next = new Set(prev);
-        next.delete(note.id);
-        return next;
-      });
-    }
-  }, []);
-
-  const handleDownloadMp3 = useCallback(
-    async (note: VoiceNote) => {
-      if (
-        note.detectedFormat === "mp3" ||
-        prefsRef.current.serverConversionConsented
-      ) {
-        await runDownloadMp3(note);
+  const runDownloadMp3 = useCallback(
+    async (note: VoiceNote, allowServerWithoutPrompt = false) => {
+      const record = await getAudioRecordFromDb(note.id);
+      if (!record) {
+        setBannerMessage({
+          type: "error",
+          text: "Recording data could not be found in local storage.",
+        });
         return;
       }
 
-      const record = await getAudioRecordFromDb(note.id);
-      if (record?.derivedMp3Bytes) {
-        const mp3Filename = buildVoiceNoteDownloadFilename(note, "mp3");
+      const mp3Filename = buildVoiceNoteDownloadFilename(note, "mp3");
+
+      if (note.detectedFormat === "mp3") {
+        triggerBlobDownload(record.originalBytes, "audio/mpeg", mp3Filename);
+        return;
+      }
+
+      if (record.derivedMp3Bytes) {
         triggerBlobDownload(record.derivedMp3Bytes, "audio/mpeg", mp3Filename);
         return;
       }
 
-      setPendingServerConsent({ type: "mp3", note });
+      setConvertingIds((prev) => new Set(prev).add(note.id));
+      try {
+        // First try 100% offline on-device transcoding (no server upload needed)
+        const sourceBytes = record.derivedPlayableWavBytes ?? record.originalBytes;
+        const sourceFormat = record.derivedPlayableWavBytes
+          ? "wav"
+          : note.detectedFormat;
+        const clientMp3 = await convertAudioToMp3OnDevice(
+          sourceBytes,
+          sourceFormat
+        );
+        if (clientMp3) {
+          await saveDerivedMp3ToDb(note.id, clientMp3);
+          triggerBlobDownload(clientMp3, "audio/mpeg", mp3Filename);
+          return;
+        }
+
+        // Fall back to server FFmpeg only for formats the device cannot decode
+        if (!allowServerWithoutPrompt && !prefsRef.current.serverConversionConsented) {
+          setPendingServerConsent({ type: "mp3", note });
+          return;
+        }
+
+        const converted = await convertAudioViaServer(
+          record.originalBytes,
+          note.originalFilename,
+          record.mimeType,
+          "mp3",
+          mp3Filename
+        );
+        await saveDerivedMp3ToDb(note.id, converted.outputBytes);
+        triggerBlobDownload(converted.outputBytes, "audio/mpeg", mp3Filename);
+      } catch (err) {
+        setBannerMessage({
+          type: "error",
+          text:
+            err instanceof Error
+              ? err.message
+              : "Could not convert recording to MP3.",
+        });
+      } finally {
+        setConvertingIds((prev) => {
+          const next = new Set(prev);
+          next.delete(note.id);
+          return next;
+        });
+      }
+    },
+    []
+  );
+
+  const handleDownloadMp3 = useCallback(
+    async (note: VoiceNote) => {
+      await runDownloadMp3(note, false);
     },
     [runDownloadMp3]
   );
+
+  const handleShareNote = useCallback(async (note: VoiceNote) => {
+    const record = await getAudioRecordFromDb(note.id);
+    if (!record) {
+      setBannerMessage({
+        type: "error",
+        text: "Original recording data could not be found in local storage.",
+      });
+      return;
+    }
+
+    const bytes = record.derivedMp3Bytes ?? record.originalBytes;
+    const isMp3 = Boolean(record.derivedMp3Bytes);
+    const mimeType = isMp3 ? "audio/mpeg" : record.mimeType;
+    const filename = buildVoiceNoteDownloadFilename(
+      note,
+      isMp3 ? "mp3" : undefined
+    );
+    const title = note.title ?? note.sender ?? "Voice note";
+
+    try {
+      const outcome = await shareAudioFile(bytes, mimeType, filename, title);
+      if (outcome === "unsupported") {
+        triggerBlobDownload(bytes, mimeType, filename);
+      }
+    } catch {
+      setBannerMessage({
+        type: "error",
+        text: "Could not open the device Share Sheet for this recording.",
+      });
+    }
+  }, []);
 
   const handleDownloadMultiple = useCallback(async (notes: VoiceNote[]) => {
     for (let i = 0; i < notes.length; i++) {
@@ -603,6 +651,7 @@ export default function HomePage() {
           onPlayPause={handlePlayPause}
           onDownloadOriginal={handleDownloadOriginal}
           onDownloadMp3={handleDownloadMp3}
+          onShare={handleShareNote}
           onDownloadMultiple={handleDownloadMultiple}
           onDownloadZipSelected={handleDownloadZipSelected}
           onToggleFavorite={handleToggleFavorite}
@@ -658,7 +707,7 @@ export default function HomePage() {
           if (action.type === "play") {
             void runServerConvertAndPlay(action.note);
           } else {
-            void runDownloadMp3(action.note);
+            void runDownloadMp3(action.note, true);
           }
         }}
         onCancel={() => setPendingServerConsent(null)}

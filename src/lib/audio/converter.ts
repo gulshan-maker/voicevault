@@ -66,3 +66,54 @@ export async function convertAudioViaServer(
     mimeType: target === "mp3" ? "audio/mpeg" : "audio/mp4",
   };
 }
+
+let cachedShareSupport: boolean | null = null;
+
+export function canShareAudioFiles(): boolean {
+  if (cachedShareSupport !== null) return cachedShareSupport;
+  if (
+    typeof navigator === "undefined" ||
+    typeof navigator.share !== "function" ||
+    typeof navigator.canShare !== "function" ||
+    typeof File === "undefined"
+  ) {
+    cachedShareSupport = false;
+    return false;
+  }
+
+  try {
+    const probe = new File([new Uint8Array([0])], "probe.mp3", {
+      type: "audio/mpeg",
+    });
+    cachedShareSupport = Boolean(navigator.canShare({ files: [probe] }));
+  } catch {
+    cachedShareSupport = false;
+  }
+  return cachedShareSupport;
+}
+
+export async function shareAudioFile(
+  bytes: Uint8Array,
+  mimeType: string,
+  filename: string,
+  title?: string
+): Promise<"shared" | "cancelled" | "unsupported"> {
+  if (!canShareAudioFiles()) return "unsupported";
+
+  const copy = new Uint8Array(bytes.byteLength);
+  copy.set(bytes);
+  const file = new File([copy], filename, { type: mimeType });
+
+  try {
+    await navigator.share({
+      title: title ?? filename,
+      files: [file],
+    });
+    return "shared";
+  } catch (err) {
+    if (err && typeof err === "object" && "name" in err && err.name === "AbortError") {
+      return "cancelled";
+    }
+    throw err;
+  }
+}

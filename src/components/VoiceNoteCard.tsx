@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useCallback, useState } from "react";
+import React, { useCallback, useEffect, useState } from "react";
 import {
   Check,
   ChevronDown,
@@ -14,10 +14,12 @@ import {
   Pause,
   Play,
   Plus,
+  Share2,
   Sparkles,
   Trash2,
   X,
 } from "lucide-react";
+import { canShareAudioFiles } from "@/lib/audio/converter";
 import {
   audioPlayerEngine,
   useTrackPlaybackStatus,
@@ -45,6 +47,7 @@ interface VoiceNoteCardProps {
   onSeekRatio?: (note: VoiceNote, ratio: number) => void;
   onDownloadOriginal: (note: VoiceNote) => void;
   onDownloadMp3: (note: VoiceNote) => void;
+  onShare?: (note: VoiceNote) => void;
   onToggleFavorite: (id: string) => void;
   onRename: (id: string, title: string | null) => void;
   onUpdateNotes: (id: string, notes: string) => void;
@@ -69,6 +72,7 @@ export const VoiceNoteCard = React.memo(function VoiceNoteCard({
   onSeekRatio,
   onDownloadOriginal,
   onDownloadMp3,
+  onShare,
   onToggleFavorite,
   onRename,
   onUpdateNotes,
@@ -95,6 +99,11 @@ export const VoiceNoteCard = React.memo(function VoiceNoteCard({
     elapsed: number;
     duration: number;
   } | null>(null);
+  const [canNativeShare, setCanNativeShare] = useState(false);
+
+  useEffect(() => {
+    setCanNativeShare(Boolean(onShare && canShareAudioFiles()));
+  }, [onShare]);
 
   const senderDisplay = note.sender ?? "Unknown sender";
   const conversationDisplay = note.conversationTitle ?? "Unknown conversation";
@@ -380,6 +389,18 @@ export const VoiceNoteCard = React.memo(function VoiceNoteCard({
                 title="Download converted copy as MP3"
               >
                 {convertingMp3 ? "Converting..." : "MP3"}
+              </button>
+            )}
+
+            {canNativeShare && onShare && (
+              <button
+                type="button"
+                onClick={() => onShare(note)}
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-[var(--vv-border)] hover:bg-[var(--vv-surface-muted)] text-xs font-medium"
+                title="Share recording using device Share Sheet"
+              >
+                <Share2 className="h-3.5 w-3.5" aria-hidden="true" />
+                <span className="hidden md:inline">Share</span>
               </button>
             )}
 

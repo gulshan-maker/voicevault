@@ -3,6 +3,7 @@
 import React, { useEffect, useState } from "react";
 import {
   Archive,
+  HardDrive,
   Monitor,
   Moon,
   Server,
@@ -13,6 +14,12 @@ import {
 } from "lucide-react";
 import { useTheme } from "./ThemeProvider";
 import { ConfirmDialog } from "./ConfirmDialog";
+import { formatBytes } from "@/lib/formatters";
+import {
+  getDeviceStorageStatus,
+  requestPersistentStorage,
+  type DeviceStorageStatus,
+} from "@/lib/storage/indexedDb";
 import type { ThemePreference, VoiceVaultPreferences } from "@/types/archive";
 
 interface TranscriptionProviderStatus {
@@ -51,6 +58,9 @@ export function SettingsView({
 }: SettingsViewProps) {
   const { theme, setTheme } = useTheme();
   const [serverStatus, setServerStatus] = useState<ServerStatusInfo | null>(null);
+  const [storageStatus, setStorageStatus] =
+    useState<DeviceStorageStatus | null>(null);
+  const [requestingPersist, setRequestingPersist] = useState(false);
   const [confirmTranscriptionModal, setConfirmTranscriptionModal] =
     useState(false);
   const [confirmClearArchiveModal, setConfirmClearArchiveModal] =
@@ -68,10 +78,24 @@ export function SettingsView({
       .catch(() => {
         // Ignore network fetch errors in offline mode
       });
+    void getDeviceStorageStatus().then((status) => {
+      if (active) setStorageStatus(status);
+    });
     return () => {
       active = false;
     };
   }, []);
+
+  const handleEnablePersistentStorage = async () => {
+    setRequestingPersist(true);
+    try {
+      await requestPersistentStorage();
+      const updated = await getDeviceStorageStatus();
+      setStorageStatus(updated);
+    } finally {
+      setRequestingPersist(false);
+    }
+  };
 
   const handleToggleTranscription = () => {
     if (preferences.transcriptionEnabled) {
@@ -140,19 +164,20 @@ export function SettingsView({
             </p>
             <p className="text-[var(--vv-text-muted)] leading-relaxed">
               ZIP validation, extraction, Instagram &amp; Snapchat message
-              parsing, audio signature checks, playback, search, favorites,
-              tags, and ZIP export run locally inside your browser and are
-              stored only in your browser&apos;s IndexedDB (isolated to this
-              website origin).
+              parsing, audio signature checks, playback (including on-device
+              Ogg/Opus decoding on iPhone/Safari), on-device MP3 conversion,
+              search, favorites, tags, and ZIP export run locally on your
+              device and are stored only in your browser&apos;s IndexedDB.
             </p>
           </div>
 
           <div className="rounded-lg border border-[var(--vv-border)] bg-[var(--vv-surface-muted)] p-3.5 space-y-1">
             <p className="font-semibold">Processed on our server (Opt-in only)</p>
             <p className="text-[var(--vv-text-muted)] leading-relaxed">
-              Only individual audio recordings you explicitly request to convert
-              to MP3 (via FFmpeg) or transcribe are sent to server routes.
-              Temporary files are deleted immediately after processing
+              Only recordings in exotic legacy formats your device cannot
+              decode locally, or individual notes you explicitly choose to
+              transcribe, ever contact server routes. Temporary files are
+              deleted immediately after processing
               {serverStatus
                 ? ` (configured retention: ${serverStatus.tempRetentionMs} ms)`
                 : ""}
@@ -311,6 +336,86 @@ export function SettingsView({
               className="text-red-600 dark:text-red-400 hover:underline font-medium"
             >
               Delete all transcripts
+            </button>
+          </div>
+        )}
+      </section>
+
+      {/* Offline Storage & Eviction Protection */}
+      <section className="rounded-xl border border-[var(--vv-border)] bg-[var(--vv-surface)] p-5 space-y-3">
+        <div className="flex items-start justify-between gap-4">
+          <div className="space-y-1">
+            <div className="flex items-center gap-2">
+              <HardDrive
+                className="h-4 w-4 text-teal-700 dark:text-teal-400"
+                aria-hidden="true"
+              />
+              <h2 className="text-base font-semibold">
+                On-Device Offline Storage
+              </h2>
+            </div>
+            <p className="text-xs text-[var(--vv-text-muted)] leading-relaxed">
+              {totalNotes} voice {totalNotes === 1 ? "note" : "notes"} saved
+              locally inside this device. Works offline after installation.
+            </p>
+          </div>
+
+          {storageStatus?.supported && (
+            <span
+              className={`px-2.5 py-1 rounded-full text-[11px] font-medium shrink-0 ${
+                storageStatus.persisted
+                  ? "bg-teal-600/15 text-teal-800 dark:text-teal-300"
+                  : "bg-amber-500/12 text-amber-800 dark:text-amber-300"
+              }`}
+            >
+              {storageStatus.persisted
+                ? "Protected offline storage"
+                : "Best-effort storage"}
+            </span>
+          )}
+        </div>
+
+        {storageStatus?.usageBytes !== null &&
+          storageStatus?.quotaBytes !== null &&
+          storageStatus?.quotaBytes && (
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between text-xs text-[var(--vv-text-muted)] tabular-nums">
+                <span>Used: {formatBytes(storageStatus.usageBytes)}</span>
+                <span>Available quota: {formatBytes(storageStatus.quotaBytes)}</span>
+              </div>
+              <div className="h-1.5 rounded-full bg-[var(--vv-surface-muted)] overflow-hidden">
+                <div
+                  className="h-full rounded-full bg-teal-700 dark:bg-teal-500"
+                  style={{
+                    width: `${Math.min(
+                      100,
+                      Math.max(
+                        1,
+                        Math.round(
+                          (storageStatus.usageBytes / storageStatus.quotaBytes) *
+                            100
+                        )
+                      )
+                    )}%`,
+                  }}
+                />
+              </div>
+            </div>
+          )}
+
+        {storageStatus?.supported && !storageStatus.persisted && (
+          <div className="pt-1 flex flex-wrap items-center justify-between gap-2 text-xs">
+            <span className="text-[var(--vv-text-muted)]">
+              Ask your browser/phone to keep offline voice notes protected from
+              automatic cleanup.
+            </span>
+            <button
+              type="button"
+              disabled={requestingPersist}
+              onClick={() => void handleEnablePersistentStorage()}
+              className="px-3 py-1.5 rounded-lg border border-[var(--vv-border)] hover:bg-[var(--vv-surface-muted)] disabled:opacity-50 font-medium"
+            >
+              {requestingPersist ? "Requesting..." : "Protect Offline Data"}
             </button>
           </div>
         )}

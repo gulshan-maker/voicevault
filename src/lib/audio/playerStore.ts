@@ -1,5 +1,10 @@
 import { useSyncExternalStore } from "react";
-import { getAudioRecordFromDb } from "@/lib/storage/indexedDb";
+import {
+  getAudioRecordFromDb,
+  saveDerivedPlayableWavToDb,
+  type StoredAudioRecord,
+} from "@/lib/storage/indexedDb";
+import { decodeOggOpusToWavOnDevice } from "./clientTranscode";
 import { ensureWaveformPeaks, clearWaveformCache } from "./waveform";
 import type { VoiceNote } from "@/types/archive";
 
@@ -34,12 +39,15 @@ class AudioPlayerEngine {
   private urlCache = new Map<string, CachedAudioEntry>();
   private inFlightLoads = new Map<string, Promise<CachedAudioEntry | null>>();
   private listeners = new Set<Listener>();
+  private attemptedOggFallback = new Set<string>();
 
   private queue: VoiceNote[] = [];
   private playSeq = 0;
   private attemptSeq = 0;
   private loadedUrl: string | null = null;
   private pendingSeekRatio: number | null = null;
+  private mediaSessionBound = false;
+  private lastPositionSyncAt = 0;
   private callbacks: {
     onNeedsServerConversion?: (note: VoiceNote) => void;
     onDurationResolved?: (noteId: string, durationSeconds: number) => void;
@@ -84,6 +92,7 @@ class AudioPlayerEngine {
             this.callbacks.onDurationResolved?.(track.id, Math.round(d));
           }
         }
+        this.syncMediaSessionPosition(true);
       });
 
       el.addEventListener("canplay", () => {
@@ -102,6 +111,15 @@ class AudioPlayerEngine {
         if (this.snapshot.isBuffering || !this.snapshot.isPlaying) {
           this.updateSnapshot({ isPlaying: true, isBuffering: false });
         }
+        this.syncMediaSessionPosition(true);
+      });
+
+      el.addEventListener("timeupdate", () => {
+        this.syncMediaSessionPosition(false);
+      });
+
+      el.addEventListener("seeked", () => {
+        this.syncMediaSessionPosition(true);
       });
 
       el.addEventListener("ended", () => {
@@ -115,10 +133,7 @@ class AudioPlayerEngine {
       el.addEventListener("error", () => {
         if (!this.loadedUrl || !el.getAttribute("src")) return;
         const track = this.snapshot.currentTrack;
-        this.updateSnapshot({ isPlaying: false, isBuffering: false });
-        if (track) {
-          this.callbacks.onNeedsServerConversion?.(track);
-        }
+        void this.handlePlaybackError(track);
       });
 
       this.audioEl = el;
@@ -130,7 +145,212 @@ class AudioPlayerEngine {
       this.preloadEl = pre;
     }
 
+    this.bindMediaSession();
+
     return this.audioEl;
+  }
+
+  private getMediaSession(): MediaSession | null {
+    if (typeof navigator === "undefined" || !("mediaSession" in navigator)) {
+      return null;
+    }
+    return navigator.mediaSession ?? null;
+  }
+
+  private setMediaSessionHandler(
+    action: MediaSessionAction,
+    handler: MediaSessionActionHandler | null
+  ) {
+    const ms = this.getMediaSession();
+    if (!ms || typeof ms.setActionHandler !== "function") return;
+    try {
+      ms.setActionHandler(action, handler);
+    } catch {
+      // Action not supported on this browser version
+    }
+  }
+
+  private bindMediaSession() {
+    if (this.mediaSessionBound) return;
+    const ms = this.getMediaSession();
+    if (!ms) return;
+    this.mediaSessionBound = true;
+
+    this.setMediaSessionHandler("play", () => {
+      if (this.snapshot.currentTrack && !this.snapshot.isPlaying) {
+        void this.playOrToggle(this.snapshot.currentTrack);
+      }
+    });
+    this.setMediaSessionHandler("pause", () => {
+      if (this.snapshot.currentTrack && this.snapshot.isPlaying) {
+        void this.playOrToggle(this.snapshot.currentTrack);
+      }
+    });
+    this.setMediaSessionHandler("seekbackward", (details) => {
+      const skip = details.seekOffset ?? 10;
+      this.seekTo(this.getCurrentTime() - skip);
+    });
+    this.setMediaSessionHandler("seekforward", (details) => {
+      const skip = details.seekOffset ?? 10;
+      this.seekTo(this.getCurrentTime() + skip);
+    });
+    this.setMediaSessionHandler("seekto", (details) => {
+      if (typeof details.seekTime === "number") {
+        this.seekTo(details.seekTime);
+      }
+    });
+  }
+
+  private syncMediaSessionNavigation() {
+    this.setMediaSessionHandler(
+      "previoustrack",
+      this.hasPrevious() ? () => { void this.playPrevious(); } : null
+    );
+    this.setMediaSessionHandler(
+      "nexttrack",
+      this.hasNext() ? () => { void this.playNext(); } : null
+    );
+  }
+
+  private syncMediaSessionMetadata(note: VoiceNote | null) {
+    const ms = this.getMediaSession();
+    if (!ms) return;
+    if (!note) {
+      ms.metadata = null;
+      ms.playbackState = "none";
+      return;
+    }
+
+    if (typeof MediaMetadata !== "undefined") {
+      ms.metadata = new MediaMetadata({
+        title: note.title?.trim() || note.sender || "Voice Note",
+        artist: note.conversationTitle ?? "VoiceVault Archive",
+        album: "VoiceVault",
+        artwork: [
+          { src: "/icons/icon-192.png", sizes: "192x192", type: "image/png" },
+          { src: "/icons/icon-512.png", sizes: "512x512", type: "image/png" },
+        ],
+      });
+    }
+    this.syncMediaSessionNavigation();
+  }
+
+  private syncMediaSessionPosition(force = false) {
+    const ms = this.getMediaSession();
+    if (!ms) return;
+    ms.playbackState = !this.snapshot.currentTrack
+      ? "none"
+      : this.snapshot.isPlaying
+        ? "playing"
+        : "paused";
+
+    if (typeof ms.setPositionState !== "function" || !this.snapshot.currentTrack) {
+      return;
+    }
+
+    const now = Date.now();
+    if (!force && now - this.lastPositionSyncAt < 4000) return;
+
+    const duration = this.getDuration();
+    const position = Math.max(0, Math.min(this.getCurrentTime(), duration || 0));
+    if (!Number.isFinite(duration) || duration <= 0) return;
+
+    try {
+      ms.setPositionState({
+        duration,
+        playbackRate: this.snapshot.speed || 1,
+        position,
+      });
+      this.lastPositionSyncAt = now;
+    } catch {
+      // Browser rejected position state update
+    }
+  }
+
+  private canBrowserPlayOgg(el: HTMLAudioElement | null): boolean {
+    if (!el || typeof el.canPlayType !== "function") return true;
+    const support =
+      el.canPlayType('audio/ogg; codecs="opus"') || el.canPlayType("audio/ogg");
+    if (support === "probably" || support === "maybe") return true;
+    if (typeof navigator !== "undefined" && /jsdom/i.test(navigator.userAgent)) {
+      return true;
+    }
+    return false;
+  }
+
+  private async decodeAndCacheOggRecord(
+    note: VoiceNote,
+    record: StoredAudioRecord
+  ): Promise<CachedAudioEntry | null> {
+    try {
+      const wavBytes = await decodeOggOpusToWavOnDevice(record.originalBytes);
+      void saveDerivedPlayableWavToDb(note.id, wavBytes).catch(() => {});
+      return this.seedCache(note.id, wavBytes, "audio/wav");
+    } catch {
+      return null;
+    }
+  }
+
+  private async resolvePlayableEntry(
+    note: VoiceNote,
+    record: StoredAudioRecord
+  ): Promise<CachedAudioEntry | null> {
+    if (record.derivedMp3Bytes) {
+      return this.seedCache(note.id, record.derivedMp3Bytes, "audio/mpeg");
+    }
+    if (record.derivedPlayableWavBytes) {
+      return this.seedCache(note.id, record.derivedPlayableWavBytes, "audio/wav");
+    }
+
+    const isOggOrOpus =
+      note.detectedFormat === "ogg" || note.detectedFormat === "opus";
+    const el = this.ensureElements();
+
+    if (isOggOrOpus && !this.canBrowserPlayOgg(el)) {
+      const decoded = await this.decodeAndCacheOggRecord(note, record);
+      if (decoded) return decoded;
+    }
+
+    if (note.browserPlayable) {
+      return this.seedCache(note.id, record.originalBytes, record.mimeType);
+    }
+
+    return null;
+  }
+
+  private async handlePlaybackError(track: VoiceNote | null) {
+    if (
+      track &&
+      !this.attemptedOggFallback.has(track.id) &&
+      (track.detectedFormat === "ogg" || track.detectedFormat === "opus")
+    ) {
+      this.attemptedOggFallback.add(track.id);
+      const seq = ++this.playSeq;
+      this.updateSnapshot({ isLoadingTrack: true, isPlaying: false, isBuffering: false });
+      try {
+        const record = await getAudioRecordFromDb(track.id);
+        if (this.playSeq !== seq) return;
+        if (record) {
+          const decoded = await this.decodeAndCacheOggRecord(track, record);
+          if (this.playSeq !== seq) return;
+          if (decoded) {
+            this.startCachedEntrySync(track, decoded);
+            return;
+          }
+        }
+      } catch {
+        if (this.playSeq !== seq) return;
+      }
+    }
+
+    this.updateSnapshot({
+      isPlaying: false,
+      isBuffering: false,
+      isLoadingTrack: false,
+    });
+    if (track) {
+      this.callbacks.onNeedsServerConversion?.(track);
+    }
   }
 
   private emit() {
@@ -141,6 +361,9 @@ class AudioPlayerEngine {
 
   private updateSnapshot(patch: Partial<AudioPlayerSnapshot>) {
     this.snapshot = { ...this.snapshot, ...patch };
+    this.syncMediaSessionPosition(
+      "isPlaying" in patch || "currentTrackId" in patch || "speed" in patch
+    );
     this.emit();
   }
 
@@ -165,6 +388,9 @@ class AudioPlayerEngine {
       const updated = notes.find((n) => n.id === this.snapshot.currentTrackId);
       if (updated && updated !== this.snapshot.currentTrack) {
         this.updateSnapshot({ currentTrack: updated });
+        this.syncMediaSessionMetadata(updated);
+      } else {
+        this.syncMediaSessionNavigation();
       }
     }
   }
@@ -234,13 +460,7 @@ class AudioPlayerEngine {
         const record = await getAudioRecordFromDb(note.id);
         if (!record) return null;
 
-        if (record.derivedMp3Bytes) {
-          return this.seedCache(note.id, record.derivedMp3Bytes, "audio/mpeg");
-        }
-        if (note.browserPlayable) {
-          return this.seedCache(note.id, record.originalBytes, record.mimeType);
-        }
-        return null;
+        return await this.resolvePlayableEntry(note, record);
       } catch {
         return null;
       } finally {
@@ -328,6 +548,7 @@ class AudioPlayerEngine {
       duration: note.durationSeconds ?? 0,
     });
 
+    this.syncMediaSessionMetadata(note);
     this.preloadAdjacentNotes(note.id);
   }
 
@@ -390,22 +611,10 @@ class AudioPlayerEngine {
         return;
       }
 
-      if (record.derivedMp3Bytes) {
-        const entry = this.seedCache(
-          note.id,
-          record.derivedMp3Bytes,
-          "audio/mpeg"
-        );
-        this.startCachedEntrySync(note, entry);
-        return;
-      }
+      const entry = await this.resolvePlayableEntry(note, record);
+      if (this.playSeq !== seq) return;
 
-      if (note.browserPlayable) {
-        const entry = this.seedCache(
-          note.id,
-          record.originalBytes,
-          record.mimeType
-        );
+      if (entry) {
         this.startCachedEntrySync(note, entry);
         return;
       }
@@ -485,6 +694,7 @@ class AudioPlayerEngine {
     const maxDur = this.getDuration();
     const clamped = Math.max(0, Math.min(seconds, maxDur || seconds));
     el.currentTime = clamped;
+    this.syncMediaSessionPosition(true);
     this.emit();
   }
 
@@ -550,6 +760,7 @@ class AudioPlayerEngine {
       this.urlCache.clear();
       clearWaveformCache();
     }
+    this.syncMediaSessionMetadata(null);
     this.updateSnapshot({
       currentTrack: null,
       currentTrackId: null,

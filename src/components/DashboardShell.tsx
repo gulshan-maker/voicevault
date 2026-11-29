@@ -62,6 +62,7 @@ interface DashboardShellProps {
   onPlayPause: (note: VoiceNote) => void;
   onDownloadOriginal: (note: VoiceNote) => void;
   onDownloadMp3: (note: VoiceNote) => void;
+  onShare?: (note: VoiceNote) => void;
   onDownloadMultiple: (notes: VoiceNote[]) => void;
   onDownloadZipSelected: (notes: VoiceNote[]) => void;
   onToggleFavorite: (id: string) => void;
@@ -104,6 +105,7 @@ export function DashboardShell(props: DashboardShellProps) {
     onPlayPause,
     onDownloadOriginal,
     onDownloadMp3,
+    onShare,
     onDownloadMultiple,
     onDownloadZipSelected,
     onToggleFavorite,
@@ -360,6 +362,7 @@ export function DashboardShell(props: DashboardShellProps) {
       onPlayPause={onPlayPause}
       onDownloadOriginal={onDownloadOriginal}
       onDownloadMp3={onDownloadMp3}
+      onShare={onShare}
       onToggleFavorite={onToggleFavorite}
       onRename={onRenameNote}
       onUpdateNotes={onUpdateNotes}
@@ -503,6 +506,11 @@ export function DashboardShell(props: DashboardShellProps) {
           className={`flex-1 px-4 sm:px-6 py-6 max-w-5xl w-full mx-auto space-y-5 ${
             playerSnap.currentTrack ? "pb-44 sm:pb-40" : "pb-10"
           }`}
+          style={{
+            paddingBottom: playerSnap.currentTrack
+              ? "calc(11rem + env(safe-area-inset-bottom, 0px))"
+              : "calc(2.5rem + env(safe-area-inset-bottom, 0px))",
+          }}
         >
           {bannerMessage && (
             <div

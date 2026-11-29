@@ -124,25 +124,46 @@ function getExtension(safePath: string): string {
   return filename.slice(dotIdx + 1).toLowerCase();
 }
 
+function isMessageOrAudioPath(lower: string): boolean {
+  return (
+    lower.includes("/audio/") ||
+    lower.startsWith("audio/") ||
+    lower.includes("/voice") ||
+    lower.startsWith("voice") ||
+    lower.includes("chat_media/") ||
+    lower.includes("inbox/") ||
+    lower.includes("messages/") ||
+    lower.includes("files/") ||
+    lower.includes("audio_files/")
+  );
+}
+
 function shouldExtractEntry(safePath: string): boolean {
   const ext = getExtension(safePath);
   if (DANGEROUS_EXTENSIONS.has(ext)) return false;
   if (ext === "zip") return false;
   if (RELEVANT_TEXT_EXTENSIONS.has(ext)) return true;
+
+  const lower = safePath.toLowerCase();
+  if (ext === "mp4") {
+    const isNonMessageVideo =
+      lower.includes("media/posts/") ||
+      lower.includes("media/stories/") ||
+      lower.includes("media/reels/") ||
+      lower.includes("media/videos/") ||
+      lower.includes("media/igtv/") ||
+      lower.includes("/videos/");
+    if (isNonMessageVideo && !isMessageOrAudioPath(lower)) {
+      return false;
+    }
+  }
+
   if (RELEVANT_AUDIO_EXTENSIONS.has(ext)) return true;
   if (SKIPPED_MEDIA_EXTENSIONS.has(ext)) return false;
 
   // Keep extensionless or unusual files inside message audio directories
   // so magic-byte audio inspection can detect misnamed/extensionless audio.
-  const lower = safePath.toLowerCase();
-  if (
-    lower.includes("/audio/") ||
-    lower.includes("/voice") ||
-    lower.includes("chat_media/") ||
-    lower.includes("memories/") ||
-    lower.includes("inbox/") ||
-    lower.includes("messages/")
-  ) {
+  if (isMessageOrAudioPath(lower) || lower.includes("memories/")) {
     return ext === "" || ext === "bin" || ext === "dat" || ext === "audio";
   }
 

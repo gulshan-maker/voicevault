@@ -13,6 +13,7 @@ export interface StoredAudioRecord {
   originalBytes: Uint8Array;
   mimeType: string;
   derivedMp3Bytes?: Uint8Array;
+  derivedPlayableWavBytes?: Uint8Array;
 }
 
 export interface LoadedArchiveState {
@@ -86,6 +87,12 @@ function txDone(tx: IDBTransaction): Promise<void> {
   });
 }
 
+const AUDIO_BLOB_WRITE_BATCH_SIZE = 25;
+
+function yieldToEventLoop(): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, 0));
+}
+
 export async function saveImportedArchiveToDb(
   summary: ArchiveSummary,
   conversations: Conversation[],
@@ -94,21 +101,20 @@ export async function saveImportedArchiveToDb(
   replaceExisting = true
 ): Promise<void> {
   const db = await openDb();
-  const tx = db.transaction(
-    [STORE_ARCHIVES, STORE_CONVERSATIONS, STORE_VOICE_NOTES, STORE_AUDIO_BLOBS],
-    "readwrite"
-  );
+  const metaStores = replaceExisting
+    ? [STORE_ARCHIVES, STORE_CONVERSATIONS, STORE_VOICE_NOTES, STORE_AUDIO_BLOBS]
+    : [STORE_ARCHIVES, STORE_CONVERSATIONS, STORE_VOICE_NOTES];
+  const metaTx = db.transaction(metaStores, "readwrite");
 
-  const archStore = tx.objectStore(STORE_ARCHIVES);
-  const convStore = tx.objectStore(STORE_CONVERSATIONS);
-  const noteStore = tx.objectStore(STORE_VOICE_NOTES);
-  const blobStore = tx.objectStore(STORE_AUDIO_BLOBS);
+  const archStore = metaTx.objectStore(STORE_ARCHIVES);
+  const convStore = metaTx.objectStore(STORE_CONVERSATIONS);
+  const noteStore = metaTx.objectStore(STORE_VOICE_NOTES);
 
   if (replaceExisting) {
     archStore.clear();
     convStore.clear();
     noteStore.clear();
-    blobStore.clear();
+    metaTx.objectStore(STORE_AUDIO_BLOBS).clear();
   }
 
   archStore.put(summary);
@@ -117,17 +123,34 @@ export async function saveImportedArchiveToDb(
   }
   for (const note of voiceNotes) {
     noteStore.put(note);
+  }
+
+  await txDone(metaTx);
+
+  // Batch heavy binary audio blobs into small IndexedDB transactions so mobile
+  // browsers do not exhaust memory or stall long transactions.
+  const notesWithBlobs: Array<{ note: VoiceNote; bytes: Uint8Array }> = [];
+  for (const note of voiceNotes) {
     const bytes = blobsByNoteId.get(note.id);
-    if (bytes) {
+    if (bytes) notesWithBlobs.push({ note, bytes });
+  }
+
+  for (let i = 0; i < notesWithBlobs.length; i += AUDIO_BLOB_WRITE_BATCH_SIZE) {
+    const batch = notesWithBlobs.slice(i, i + AUDIO_BLOB_WRITE_BATCH_SIZE);
+    const blobTx = db.transaction([STORE_AUDIO_BLOBS], "readwrite");
+    const blobStore = blobTx.objectStore(STORE_AUDIO_BLOBS);
+    for (const { note, bytes } of batch) {
       blobStore.put({
         noteId: note.id,
         originalBytes: bytes,
         mimeType: note.mimeType,
       } satisfies StoredAudioRecord);
     }
+    await txDone(blobTx);
+    if (i + AUDIO_BLOB_WRITE_BATCH_SIZE < notesWithBlobs.length) {
+      await yieldToEventLoop();
+    }
   }
-
-  await txDone(tx);
 }
 
 export async function loadArchiveStateFromDb(): Promise<LoadedArchiveState> {
@@ -203,9 +226,9 @@ export async function getAudioRecordFromDb(
   return record ?? null;
 }
 
-export async function saveDerivedMp3ToDb(
+async function patchAudioRecordInDb(
   noteId: string,
-  mp3Bytes: Uint8Array
+  patch: Partial<Pick<StoredAudioRecord, "derivedMp3Bytes" | "derivedPlayableWavBytes">>
 ): Promise<void> {
   const db = await openDb();
   const tx = db.transaction([STORE_AUDIO_BLOBS], "readwrite");
@@ -216,10 +239,24 @@ export async function saveDerivedMp3ToDb(
   if (existing) {
     store.put({
       ...existing,
-      derivedMp3Bytes: mp3Bytes,
+      ...patch,
     });
   }
   await txDone(tx);
+}
+
+export async function saveDerivedMp3ToDb(
+  noteId: string,
+  mp3Bytes: Uint8Array
+): Promise<void> {
+  await patchAudioRecordInDb(noteId, { derivedMp3Bytes: mp3Bytes });
+}
+
+export async function saveDerivedPlayableWavToDb(
+  noteId: string,
+  wavBytes: Uint8Array
+): Promise<void> {
+  await patchAudioRecordInDb(noteId, { derivedPlayableWavBytes: wavBytes });
 }
 
 export async function clearAllArchiveDataFromDb(): Promise<void> {
@@ -233,4 +270,67 @@ export async function clearAllArchiveDataFromDb(): Promise<void> {
   tx.objectStore(STORE_VOICE_NOTES).clear();
   tx.objectStore(STORE_AUDIO_BLOBS).clear();
   await txDone(tx);
+}
+
+export interface DeviceStorageStatus {
+  supported: boolean;
+  persisted: boolean;
+  usageBytes: number | null;
+  quotaBytes: number | null;
+}
+
+export async function getDeviceStorageStatus(): Promise<DeviceStorageStatus> {
+  if (typeof navigator === "undefined" || !("storage" in navigator)) {
+    return {
+      supported: false,
+      persisted: false,
+      usageBytes: null,
+      quotaBytes: null,
+    };
+  }
+
+  let persisted = false;
+  let usageBytes: number | null = null;
+  let quotaBytes: number | null = null;
+
+  try {
+    if (typeof navigator.storage.persisted === "function") {
+      persisted = await navigator.storage.persisted();
+    }
+  } catch {
+    // Ignore permission errors
+  }
+
+  try {
+    if (typeof navigator.storage.estimate === "function") {
+      const est = await navigator.storage.estimate();
+      usageBytes = typeof est.usage === "number" ? est.usage : null;
+      quotaBytes = typeof est.quota === "number" ? est.quota : null;
+    }
+  } catch {
+    // Ignore estimate errors
+  }
+
+  return {
+    supported: true,
+    persisted,
+    usageBytes,
+    quotaBytes,
+  };
+}
+
+export async function requestPersistentStorage(): Promise<boolean> {
+  if (
+    typeof navigator === "undefined" ||
+    !("storage" in navigator) ||
+    typeof navigator.storage.persist !== "function"
+  ) {
+    return false;
+  }
+
+  try {
+    return await navigator.storage.persist();
+  } catch {
+    return false;
+  }
 }

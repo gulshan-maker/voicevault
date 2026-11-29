@@ -159,4 +159,22 @@ describe("safeExtractZip", () => {
       code: "CANCELLED",
     });
   });
+
+  it("skips large non-message video MP4 folders while keeping message MP4 audio", async () => {
+    const fakeMp4 = new Uint8Array([0, 0, 0, 24, 102, 116, 121, 112, 109, 112, 52, 50]);
+    const zipBytes = zipSync({
+      "your_instagram_activity/messages/inbox/alex/audio/note.mp4": fakeMp4,
+      "media/reels/big_video.mp4": fakeMp4,
+      "media/stories/story_clip.mp4": fakeMp4,
+      "media/posts/post_clip.mp4": fakeMp4,
+      "your_instagram_activity/messages/inbox/alex/message_1.json": strToU8("{}"),
+    });
+
+    const res = await safeExtractZip(zipBytes, { filename: "export.zip" });
+    const paths = res.entries.map((e) => e.archivePath);
+    expect(paths).toContain("your_instagram_activity/messages/inbox/alex/audio/note.mp4");
+    expect(paths).not.toContain("media/reels/big_video.mp4");
+    expect(paths).not.toContain("media/stories/story_clip.mp4");
+    expect(paths).not.toContain("media/posts/post_clip.mp4");
+  });
 });

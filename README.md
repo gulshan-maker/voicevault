@@ -8,8 +8,9 @@
 
 ## Core Capabilities
 
+- **Local-First Offline App (PWA):** Installable on iOS and Android home screens with an offline Service Worker (`public/sw.js`), persistent IndexedDB eviction protection, mobile `navigator.mediaSession` lock-screen controls, and native phone Share Sheet export (`navigator.share`).
 - **Local-First Import & Indexing:** ZIP inspection, extraction, message parsing, audio validation, search, playback, tagging, and ZIP export run directly inside your browser using IndexedDB. You can import one archive or merge Instagram and Snapchat exports into a unified vault.
-- **Safe ZIP Ingestion:** Enforces ZIP header/EOCD validation, path traversal (Zip Slip) blocking, depth limits, decompression bomb size/ratio guards, nested ZIP skipping, and executable filtering.
+- **Safe ZIP Ingestion:** Enforces ZIP header/EOCD validation, path traversal (Zip Slip) blocking, depth limits, decompression bomb size/ratio guards, nested ZIP skipping, non-message `.mp4` reel/post skipping, and executable filtering.
 - **Modular Archive Parsers (`ArchiveParserRegistry`):**
   - `ParserVersionA` — Modern Meta/Instagram JSON exports (`your_instagram_activity/messages/inbox/<thread>/message_*.json`), including automatic Meta Latin-1 UTF-8 mojibake decoding.
   - `ParserVersionB` — Legacy Instagram JSON exports (`messages/inbox/.../message_*.json` and flat `messages.json` / `direct_messages.json`).
@@ -17,7 +18,7 @@
   - `ParserSnapchatJson` — Snapchat My Data JSON exports (`json/chat_history.json` / `chat_history.json`) with `chat_media/` and `Media IDs` matching.
   - `ParserSnapchatHtml` — Snapchat My Data HTML exports (`html/chat_history.html` / `chat_history.html`) with safe relative `../chat_media/` resolution.
 - **Truthful Metadata & Unmatched Media:** Never invents missing senders, conversations, or dates. Unlinked audio files are labeled `Audio file` and placed in **Unknown / Unmatched** for manual review and assignment.
-- **Magic-Byte Audio Validation & Safe Conversion:** Verifies file signatures (`M4A`, `MP4`, `MP3`, `WAV`, `OGG`, `Opus`, `WebM`, `FLAC`, `AAC`, `AMR`, `CAF`, `3GP`), detects extension mismatches, preserves originals intact, and provides opt-in server-side FFmpeg conversion (`POST /api/audio/convert`) for browser playback or derived `"Download as MP3"`.
+- **On-Device Audio Validation, Opus Decoding & Offline MP3 Export:** Verifies file signatures (`M4A`, `MP4`, `MP3`, `WAV`, `OGG`, `Opus`, `WebM`, `FLAC`, `AAC`, `AMR`, `CAF`, `3GP`), detects extension mismatches, preserves originals intact, decodes Ogg/Opus voice notes on-device via `ogg-opus-decoder` (enabling offline playback on iOS Safari), encodes **Download as MP3** completely offline on-device via `@breezystack/lamejs`, and keeps opt-in server-side FFmpeg conversion (`POST /api/audio/convert`) as a fallback only for exotic legacy formats.
 - **Persistent Audio Player & Organization:** Cross-section player with `0.75x`–`2x` playback speed, volume, seekbar, keyboard shortcuts, favorites, tags, personal notes, non-destructive index renames, bulk actions, and portable ZIP archive export (`/voice-notes/`, `/metadata.json`, `/transcripts/`).
 - **Optional Consent-Gated Transcription (`TranscriptionProvider`):** Disabled by default; requires explicit confirmation before sending audio to a configured `openai-compatible` endpoint (OpenAI / Groq / self-hosted Whisper HTTP server) or local `whisper-cli` binary.
 

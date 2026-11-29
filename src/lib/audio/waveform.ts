@@ -1,3 +1,5 @@
+import { decodeOggOpusPcmOnDevice } from "./clientTranscode";
+
 const DEFAULT_BAR_COUNT = 48;
 
 const peaksCache = new Map<string, number[]>();
@@ -221,6 +223,30 @@ export function ensureWaveformPeaks(
         notifyWaveformListeners(noteId);
         resolve(peaks);
       } catch {
+        // Safari/iOS fallback for Ogg Opus files
+        const isOgg =
+          bytes.byteLength > 4 &&
+          bytes[0] === 0x4f &&
+          bytes[1] === 0x67 &&
+          bytes[2] === 0x67 &&
+          bytes[3] === 0x53;
+        if (isOgg) {
+          try {
+            const opusPcm = await decodeOggOpusPcmOnDevice(bytes);
+            if (opusPcm.channels[0]) {
+              const peaks = computePeaksFromFloatChannel(
+                opusPcm.channels[0],
+                barCount
+              );
+              peaksCache.set(noteId, peaks);
+              notifyWaveformListeners(noteId);
+              resolve(peaks);
+              return;
+            }
+          } catch {
+            // Not Opus or decode failed
+          }
+        }
         resolve(null);
       } finally {
         pendingDecodes.delete(noteId);

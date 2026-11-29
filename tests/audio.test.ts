@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { strToU8 } from "fflate";
 import { detectAudioSignature } from "@/lib/audio/signatures";
 import { analyzeAudioFile } from "@/lib/audio/metadata";
+import { encodePcmToMp3, encodePcmToWav } from "@/lib/audio/clientTranscode";
 import {
   makeM4aHeaderBytes,
   makeMp3Bytes,
@@ -83,5 +84,27 @@ describe("Audio detection & magic-byte validation", () => {
       probeBrowserDuration: false,
     });
     expect(a.contentHash).toBe(b.contentHash);
+  });
+
+  it("encodes synthetic PCM channels to valid MP3 and WAV buffers on-device", async () => {
+    const sampleRate = 44100;
+    const durationSec = 0.25;
+    const totalSamples = Math.floor(sampleRate * durationSec);
+    const mono = new Float32Array(totalSamples);
+    for (let i = 0; i < totalSamples; i++) {
+      mono[i] = Math.sin((2 * Math.PI * 440 * i) / sampleRate) * 0.4;
+    }
+
+    const mp3Bytes = await encodePcmToMp3([mono], sampleRate, 128);
+    expect(mp3Bytes.byteLength).toBeGreaterThan(200);
+    const mp3Sig = detectAudioSignature(mp3Bytes, "output.mp3");
+    expect(mp3Sig.valid).toBe(true);
+    expect(mp3Sig.format).toBe("mp3");
+
+    const wavBytes = encodePcmToWav([mono], sampleRate);
+    expect(wavBytes.byteLength).toBe(44 + totalSamples * 2);
+    const wavSig = detectAudioSignature(wavBytes, "output.wav");
+    expect(wavSig.valid).toBe(true);
+    expect(wavSig.format).toBe("wav");
   });
 });
